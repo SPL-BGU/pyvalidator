@@ -30,7 +30,16 @@ def simulate(
 
     state = sim.get_initial_state()
     tracker = NumericTracker(problem, tracked_fluents)
-    tracker.record(0, None, state)
+
+    # The ground fluents and their names are fixed for the whole plan. They are
+    # listed once here: listing them again at every step made the time of a
+    # validation grow with (plan length x number of ground fluents x name cost).
+    fluents = [(expr, str(expr)) for expr in problem.initial_values]
+    values = {expr: state.get_value(expr) for expr, _ in fluents}
+    by_symbol: dict[str, list] = {}
+    for pair in fluents:
+        by_symbol.setdefault(_symbol(pair[0]), []).append(pair)
+    tracker.record(0, None, state, values)
 
     steps: list[StepResult] = []
 
@@ -52,8 +61,14 @@ def simulate(
                 ))
                 break
 
+            # Only a fluent whose predicate or function the action's effects
+            # name can change; the others keep their value.
+            touched = _touched_fluents(ai.action, by_symbol, fluents)
+            new_values = dict(values)
+            for expr, _ in touched:
+                new_values[expr] = new_state.get_value(expr)
             boolean_changes, numeric_changes = _compute_changes(
-                problem, state, new_state
+                touched, values, new_values
             )
             steps.append(StepResult(
                 index=idx,
@@ -63,7 +78,8 @@ def simulate(
                 numeric_changes=numeric_changes,
             ))
             state = new_state
-            tracker.record(idx, action_display, state)
+            values = new_values
+            tracker.record(idx, action_display, state, values)
         else:
             failures = decompose_preconditions(
                 ai.action, ai.actual_parameters, state, problem
@@ -75,7 +91,7 @@ def simulate(
                 unsatisfied=failures,
             ))
             # Record snapshot at failure point too
-            tracker.record(idx, action_display, state)
+            tracker.record(idx, action_display, state, values)
             break
 
     goal_results = check_goals(problem, state)
@@ -113,18 +129,22 @@ def _evaluate_metric(problem: Problem, final_state) -> dict | None:
 
 
 def _compute_changes(
-    problem: Problem, old_state, new_state
+    fluents: list, old_values: dict, new_values: dict
 ) -> tuple[dict[str, bool], dict[str, NumericChange]]:
-    """Compute fluent changes between two states."""
+    """Compute fluent changes between two states.
+
+    `fluents` is the list of (fluent expression, its name); the two dicts give
+    each expression's value before and after the step.
+    """
     boolean_changes: dict[str, bool] = {}
     numeric_changes: dict[str, NumericChange] = {}
 
-    for fluent_expr in problem.initial_values:
-        old_val = old_state.get_value(fluent_expr)
-        new_val = new_state.get_value(fluent_expr)
+    for fluent_expr, name in fluents:
+        old_val = old_values[fluent_expr]
+        new_val = new_values[fluent_expr]
 
-        if str(old_val) != str(new_val):
-            name = str(fluent_expr)
+        # The same value object means no change; only other pairs are compared.
+        if old_val is not new_val and str(old_val) != str(new_val):
             if old_val.is_bool_constant():
                 boolean_changes[name] = new_val.is_true()
             else:
@@ -134,6 +154,26 @@ def _compute_changes(
                 )
 
     return boolean_changes, numeric_changes
+
+
+def _symbol(fluent_expr) -> str | None:
+    """The predicate or function name of a ground fluent expression."""
+    return fluent_expr.fluent().name if fluent_expr.is_fluent_exp() else None
+
+
+def _touched_fluents(action, by_symbol: dict, fluents: list) -> list:
+    """The (expression, name) pairs that an application of `action` can change,
+    in the order of `fluents`: those whose predicate or function appears in one
+    of its effects. All of them when the effects cannot be read."""
+    try:
+        symbols = {_symbol(e.fluent) for e in action.effects}
+    except Exception:
+        return fluents
+    if None in symbols or getattr(action, "simulated_effect", None) is not None:
+        return fluents
+    if len(symbols) == 1:
+        return by_symbol.get(next(iter(symbols)), [])
+    return [pair for pair in fluents if _symbol(pair[0]) in symbols]
 
 
 def _format_action(ai: ActionInstance, original_names: dict[str, str]) -> str:

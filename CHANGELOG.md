@@ -6,6 +6,21 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [S
 
 ## [Unreleased]
 
+## [0.1.7] — 2026-12-21
+
+### Changed
+- Plan execution is faster on long plans; the output is unchanged. The
+  simulator listed every ground fluent of the problem again at each step
+  (`problem.initial_values`), rebuilt each fluent's name, and read every
+  fluent's value from the state several times. The fluents and their names are
+  now listed once per validation, and a step reads only the fluents whose
+  predicate or function appears in the effects of the applied action. Measured
+  on 294 plans of IPC 2026 numeric domains (valid and broken, up to 1,799
+  actions): the JSON result and both reports are identical for all 294, the
+  total time fell from 1,287 s to 90 s, and the slowest case from 77 s to 4 s.
+- `NumericTracker.record` takes an optional `values` mapping (fluent expression
+  to value); without it the state is queried as before.
+
 ## [0.1.6] — 2026-11-09
 
 ### Fixed

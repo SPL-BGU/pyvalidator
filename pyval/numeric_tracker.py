@@ -33,17 +33,28 @@ class NumericTracker:
                 if _fluent_display_name(e) in tracked_set
             ]
 
-    def record(self, step: int, action: str | None, state) -> StateSnapshot:
-        """Record a state snapshot at a given step."""
-        boolean_fluents = {}
-        for expr in self._boolean_exprs:
-            val = state.get_value(expr)
-            boolean_fluents[str(expr)] = val.is_true()
+        # Names are fixed for the whole plan; computed once.
+        self._boolean_names = [str(e) for e in self._boolean_exprs]
+        self._numeric_names = [str(e) for e in self._numeric_exprs]
 
-        numeric_fluents = {}
-        for expr in self._numeric_exprs:
-            val = state.get_value(expr)
-            numeric_fluents[str(expr)] = float(val.constant_value())
+    def record(
+        self, step: int, action: str | None, state, values: dict | None = None
+    ) -> StateSnapshot:
+        """Record a state snapshot at a given step.
+
+        `values`, when given, maps each fluent expression to its value in
+        `state`; the state is then not queried again.
+        """
+        get = values.__getitem__ if values is not None else state.get_value
+
+        boolean_fluents = {
+            name: get(expr).is_true()
+            for expr, name in zip(self._boolean_exprs, self._boolean_names)
+        }
+        numeric_fluents = {
+            name: float(get(expr).constant_value())
+            for expr, name in zip(self._numeric_exprs, self._numeric_names)
+        }
 
         snapshot = StateSnapshot(
             step=step,
