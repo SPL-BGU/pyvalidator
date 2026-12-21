@@ -174,3 +174,38 @@ def test_empty_plan_valid_when_goals_satisfied(tmp_path):
     result = v.validate(paths["domain"], paths["problem"], paths["plan"])
     assert result.is_valid
     assert result.status == "VALID"
+
+
+def _assert_changes_match_snapshots(result):
+    """Each step's reported changes equal the difference of the two full state
+    snapshots around it. Guards the shortcut that looks only at the fluents an
+    action's effects name."""
+    snaps = result.trajectory
+    ok_steps = [s for s in result.steps if s.status == "OK"]
+    assert len(snaps) >= len(ok_steps) + 1
+    for step, before, after in zip(ok_steps, snaps, snaps[1:]):
+        bools = {k: v for k, v in after.boolean_fluents.items()
+                 if before.boolean_fluents[k] != v}
+        nums = {k: (before.numeric_fluents[k], v)
+                for k, v in after.numeric_fluents.items()
+                if before.numeric_fluents[k] != v}
+        assert step.boolean_changes == bools
+        assert {k: (c.before, c.after)
+                for k, c in step.numeric_changes.items()} == nums
+
+
+def test_step_changes_match_snapshots_classical(classical_files):
+    result = PDDLValidator().validate(
+        classical_files["domain"], classical_files["problem"], classical_files["plan"]
+    )
+    assert result.is_valid
+    _assert_changes_match_snapshots(result)
+
+
+def test_step_changes_match_snapshots_numeric(tmp_path):
+    files = write_pddl_files(
+        tmp_path, LOGISTICS_FUEL_DOMAIN, LOGISTICS_FUEL_PROBLEM, LOGISTICS_FUEL_VALID_PLAN
+    )
+    result = PDDLValidator().validate(files["domain"], files["problem"], files["plan"])
+    assert result.is_valid
+    _assert_changes_match_snapshots(result)
