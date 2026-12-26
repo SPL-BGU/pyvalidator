@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from fractions import Fraction
+
 from unified_planning.model import FNode, OperatorKind
 from unified_planning.model.walkers import StateEvaluator
 
@@ -17,9 +19,10 @@ def decompose_preconditions(
     """
     failures: list[PreconditionFailure] = []
     param_map = dict(zip(action.parameters, parameters))
+    evaluator = StateEvaluator(problem)
 
     for prec in action.preconditions:
-        _evaluate_expr(prec, state, param_map, failures)
+        _evaluate_expr(prec, state, param_map, failures, evaluator)
 
     return failures
 
@@ -38,20 +41,21 @@ def _evaluate_expr(
     state,
     param_map: dict,
     failures: list[PreconditionFailure],
+    evaluator: StateEvaluator,
 ) -> None:
     """Recursively evaluate a precondition expression, collecting failures."""
     node_type = expr.node_type
 
     if node_type == OperatorKind.AND:
         for arg in expr.args:
-            _evaluate_expr(arg, state, param_map, failures)
+            _evaluate_expr(arg, state, param_map, failures, evaluator)
         return
 
     if node_type == OperatorKind.OR:
         # Check if any disjunct is satisfied
         sub_failures: list[PreconditionFailure] = []
         for arg in expr.args:
-            _evaluate_expr(arg, state, param_map, sub_failures)
+            _evaluate_expr(arg, state, param_map, sub_failures, evaluator)
         if len(sub_failures) == len(expr.args):
             # None satisfied — report the OR as failed
             failures.append(PreconditionFailure(
@@ -66,7 +70,7 @@ def _evaluate_expr(
         inner = expr.args[0]
         grounded = _substitute(inner, param_map)
         try:
-            val = state.get_value(grounded)
+            val = evaluator.evaluate(grounded, state)
             if val.is_true():
                 failures.append(PreconditionFailure(
                     expression=_expr_to_pddl(expr, param_map),
@@ -80,7 +84,7 @@ def _evaluate_expr(
 
     # Comparison operators: LE, LT, EQUALS (UPF normalizes >= to <= with swapped args)
     if node_type in (OperatorKind.LE, OperatorKind.LT, OperatorKind.EQUALS):
-        _evaluate_comparison(expr, state, param_map, failures)
+        _evaluate_comparison(expr, state, param_map, failures, evaluator)
         return
 
     # Fluent expression (boolean)
@@ -110,47 +114,64 @@ def _evaluate_comparison(
     state,
     param_map: dict,
     failures: list[PreconditionFailure],
+    evaluator: StateEvaluator,
 ) -> None:
-    """Evaluate a numeric comparison, report failure with deficit."""
+    """Evaluate a comparison, report failure with deficit.
+
+    The simulator's own evaluator decides whether it holds: `state.get_value`
+    reads fluents only, not a constant or an arithmetic expression, and a
+    comparison that holds must never be listed as unsatisfied.
+    """
     left_expr, right_expr = expr.args[0], expr.args[1]
-    left_grounded = _substitute(left_expr, param_map)
-    right_grounded = _substitute(right_expr, param_map)
 
     try:
-        left_val = state.get_value(left_grounded).constant_value()
-        right_val = state.get_value(right_grounded).constant_value()
+        satisfied = evaluator.evaluate(_substitute(expr, param_map), state).is_true()
+        left_val, right_val = (
+            _plain(evaluator.evaluate(_substitute(side, param_map), state).constant_value())
+            for side in (left_expr, right_expr)
+        )
     except Exception:
         failures.append(PreconditionFailure(
             expression=_expr_to_pddl(expr, param_map),
             type="numeric",
             current_values={},
-            explanation=f"Could not evaluate numeric comparison",
+            explanation="Could not evaluate numeric comparison",
         ))
         return
 
+    if satisfied:
+        return
+
     op = expr.node_type
-    satisfied = _check_comparison(op, left_val, right_val)
-
-    if not satisfied:
-        current_values = {}
-        if left_expr.is_fluent_exp():
-            current_values[_expr_to_pddl(left_expr, param_map)] = left_val
-        if right_expr.is_fluent_exp():
-            current_values[_expr_to_pddl(right_expr, param_map)] = right_val
-
+    try:
         deficit = _compute_deficit(op, left_val, right_val)
-        op_symbol = _op_symbol(op)
+    except TypeError:  # an equality between objects has no distance
+        deficit = None
+    extractor = expr.environment.free_vars_extractor
+    current_values = {
+        _expr_to_pddl(fluent, param_map): _plain(evaluator.evaluate(
+            _substitute(fluent, param_map), state
+        ).constant_value())
+        for side in (left_expr, right_expr)
+        for fluent in sorted(extractor.get(side), key=str)
+    }
+    failures.append(PreconditionFailure(
+        expression=_expr_to_pddl(expr, param_map),
+        type="numeric" if deficit is not None else "boolean",
+        current_values=current_values,
+        explanation=(
+            f"Required: {_expr_to_pddl(left_expr, param_map)} "
+            f"{_op_symbol(op)} {_expr_to_pddl(right_expr, param_map)}"
+        ),
+        deficit=deficit,
+    ))
 
-        failures.append(PreconditionFailure(
-            expression=_expr_to_pddl(expr, param_map),
-            type="numeric",
-            current_values=current_values,
-            explanation=(
-                f"Required: {_expr_to_pddl(left_expr, param_map)} "
-                f"{op_symbol} {_expr_to_pddl(right_expr, param_map)}"
-            ),
-            deficit=deficit,
-        ))
+
+def _plain(value):
+    """A number as int or float: arithmetic gives fractions, which JSON cannot hold."""
+    if isinstance(value, Fraction):
+        return int(value) if value.denominator == 1 else float(value)
+    return value
 
 
 def _check_comparison(op: OperatorKind, left: float, right: float) -> bool:
