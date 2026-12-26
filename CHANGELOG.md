@@ -6,6 +6,18 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [S
 
 ## [Unreleased]
 
+## [0.1.8] — 2026-12-26
+
+### Fixed
+- A condition that holds is no longer listed as unsatisfied. When a step
+  failed, every comparison with a constant or an arithmetic side was listed as
+  "Unsatisfied: ... Could not evaluate numeric comparison", whether it held or
+  not. The simulator's own evaluator now decides. A comparison that fails shows
+  the value of every fluent in it and the deficit.
+- A failed `(not (= ?x ?y))` is now listed; before, the step had no reason.
+- Verdicts, failing steps and states are unchanged: compared with 0.1.7 on 741
+  plans with a failing step and 150 other inputs.
+
 ## [0.1.7] — 2026-12-21
 
 ### Changed
